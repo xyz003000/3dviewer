@@ -90,6 +90,9 @@ const modelCenter = new THREE.Vector3();
 const modelBox = new THREE.Box3();
 const modelPos0 = new THREE.Vector3(), modelQuat0 = new THREE.Quaternion();
 let mixer = null, animPlaying = true;
+let animClips = [], animActions = [];
+let animSel = 'all';        /* 'all' = 全部动画同时播放（原有行为）；数字 = 只播该下标的动画 */
+let animScrubbing = false;  /* 正在拖动进度条时，主循环不回写滑杆位置 */
 let shadeMode = 'shaded';
 let gridOn = true, axesOn = true, outlineOn = false;
 /* 剖面（剖切）状态：默认关闭 */
@@ -277,10 +280,10 @@ function buildAxes(R, origin){
 /* ================= 包围盒 / 剖切面示意 ================= */
 /* 两者都挂在 helpers 下、不在 model 子树里，因此不会被算进模型包围盒；
  * 材质也不设 clippingPlanes，剖切时仍显示模型的完整范围。
- * depthTest 关闭：作为示意辅助线，隔着模型也能看清位置。 */
+ * 深度测试保持开启：位于模型后面的部分会被模型挡住。 */
 const bboxHelper = new THREE.LineSegments(
   new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
-  new THREE.LineBasicMaterial({ color: 0x7aa8ff, transparent: true, opacity: .85, depthTest: false })
+  new THREE.LineBasicMaterial({ color: 0x7aa8ff, transparent: true, opacity: .85 })
 );
 bboxHelper.visible = false;
 bboxHelper.renderOrder = 19;
@@ -291,7 +294,7 @@ const clipHelper = new THREE.Mesh(
   new THREE.PlaneGeometry(1, 1),
   new THREE.MeshBasicMaterial({
     color: 0xdbe7ff, transparent: true, opacity: .14,
-    side: THREE.DoubleSide, depthWrite: false, depthTest: false
+    side: THREE.DoubleSide, depthWrite: false
   })
 );
 clipHelper.visible = false;
@@ -302,7 +305,7 @@ clipHelper.raycast = () => {};
     .map(([x, y]) => new THREE.Vector3(x, y, 0));
   const border = new THREE.LineLoop(
     new THREE.BufferGeometry().setFromPoints(pts),
-    new THREE.LineBasicMaterial({ color: 0xa9c6ff, transparent: true, opacity: .6, depthTest: false })
+    new THREE.LineBasicMaterial({ color: 0xa9c6ff, transparent: true, opacity: .6 })
   );
   border.renderOrder = 21;
   border.raycast = () => {};
@@ -362,6 +365,9 @@ function setBBoxOn(v){
 /* ================= 模型载入 / 替换 ================= */
 function clearModel(){
   if (mixer){ mixer.stopAllAction(); mixer = null; }
+  animClips = []; animActions = []; animSel = 'all';
+  $('row-anim').classList.add('hide');
+  $('anim-ctrl').classList.add('hide');
   if (!model) return;
   scene.remove(model);
   /* 覆盖层与本体共用同一 geometry，先去重再释放；
@@ -457,13 +463,7 @@ function setModel(object, name){
   buildGrid(modelRadius, modelCenter, modelBox.min.y);
   buildAxes(modelRadius, new THREE.Vector3(modelCenter.x, modelBox.min.y, modelCenter.z));
   applyControlLimits(controls);
-  const clips = object.animations || [];
-  if (clips.length){
-    mixer = new THREE.AnimationMixer(object);
-    for (const c of clips) mixer.clipAction(c).play();
-  }
-  animPlaying = $('chk-anim').checked;
-  $('row-anim').classList.toggle('hide', clips.length === 0);
+  setupAnimations(object);
   applyShading(shadeMode);
   applyDoubleSide(object);   /* 按当前按钮状态投影到新模型（作用于 base 材质 origMaterial） */
   applyModelBrightness(modelBrightness);   /* 模型切换后沿用当前亮度滑块值 */
@@ -476,6 +476,70 @@ function setModel(object, name){
     `<b>${fmtCount(verts)}</b> 顶点 · <b>${fmtCount(tris)}</b> 面片 · <b>${fmtLen(size.x)}×${fmtLen(size.y)}×${fmtLen(size.z)}</b>`;
   fitView(false);
 }
+/* ================= 动画选择 / 进度 ================= */
+function setupAnimations(object){
+  animClips = object.animations || [];
+  animActions = [];
+  /* 多个动画默认全部播放（保持原有行为），可在下拉框改选单个；
+   * 只有一个动画时直接选中它，下拉框只显示它的名字与时长 */
+  animSel = animClips.length > 1 ? 'all' : 0;
+  if (animClips.length){
+    mixer = new THREE.AnimationMixer(object);
+    animActions = animClips.map(c => { const a = mixer.clipAction(c); a.play(); return a; });
+  }
+  animPlaying = $('chk-anim').checked;
+  const sel = $('sel-anim');
+  sel.innerHTML = '';
+  if (animClips.length > 1){
+    const o = document.createElement('option');
+    o.value = 'all';
+    o.textContent = `全部动画（${animClips.length}个）`;
+    sel.appendChild(o);
+  }
+  const names = animClips.map((c, i) => (c.name || '').trim() || `动画${i + 1}`);
+  animClips.forEach((c, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    const dup = names.filter(n => n === names[i]).length > 1;
+    o.textContent = `${names[i]}${dup ? `（${i + 1}）` : ''} · ${c.duration.toFixed(1)}s`;
+    sel.appendChild(o);
+  });
+  sel.value = String(animSel);
+  $('row-anim').classList.toggle('hide', animClips.length === 0);
+  $('anim-ctrl').classList.toggle('hide', animClips.length === 0);
+  applyAnimSelection();
+  updateAnimProgress();
+}
+function applyAnimSelection(){
+  /* enabled=false 的动画时间不推进：切走的动画冻结，切回时从原位置继续 */
+  animActions.forEach((a, i) => { a.enabled = animSel === 'all' || i === animSel; });
+  if (mixer && !animPlaying) mixer.update(0);   /* 暂停时切换也要立刻换姿态 */
+}
+/* 进度条的参照动画：单选时是该动画；全部播放时取时长最长的一个 */
+function animRef(){
+  if (!animActions.length) return null;
+  if (animSel !== 'all') return animActions[animSel];
+  return animActions.reduce((best, a) =>
+    a.getClip().duration > best.getClip().duration ? a : best, animActions[0]);
+}
+function updateAnimProgress(){
+  const ref = animRef();
+  if (!ref) return;
+  const dur = ref.getClip().duration || 0;
+  const t = dur > 0 ? Math.min(ref.time, dur) : 0;
+  if (!animScrubbing) $('rng-anim').value = dur > 0 ? Math.round(t / dur * 1000) : 0;
+  const txt = `${t.toFixed(1)}/${dur.toFixed(1)}s`;
+  if ($('anim-time').textContent !== txt) $('anim-time').textContent = txt;
+}
+/* 按比例定位：全部动画（含未选中的）同步到同一进度比例，切换时不跳变 */
+function seekAnim(frac){
+  if (!mixer || !animActions.length) return;
+  frac = Math.min(1, Math.max(0, frac));
+  for (const a of animActions) a.time = frac * (a.getClip().duration || 0);
+  mixer.update(0);   /* 暂停状态下拖动也要更新姿态；播放中则从新位置继续 */
+  updateAnimProgress();
+}
+
 /* ================= 模型本身亮度（不影响背景亮度） ================= */
 function applyModelBrightness(mult){
   if (!model) return;
@@ -1041,6 +1105,15 @@ $('rng-mdl-bri').oninput = e => {
   applyModelBrightness(modelBrightness);
 };
 $('chk-anim').onchange = e => { animPlaying = e.target.checked; };
+$('sel-anim').onchange = e => {
+  animSel = e.target.value === 'all' ? 'all' : parseInt(e.target.value, 10);
+  applyAnimSelection();
+  updateAnimProgress();
+};
+$('rng-anim').addEventListener('pointerdown', () => { animScrubbing = true; });
+addEventListener('pointerup', () => { animScrubbing = false; });
+$('rng-anim').oninput = e => seekAnim(e.target.value / 1000);
+$('rng-anim').onchange = e => { animScrubbing = false; seekAnim(e.target.value / 1000); };
 
 /* 剖面（剖切）控件 */
 $('chk-clip').onchange = e => {
@@ -1197,7 +1270,7 @@ const clock = new THREE.Clock();
 function loop(){
   requestAnimationFrame(loop);
   const dt = clock.getDelta();
-  if (mixer && animPlaying) mixer.update(dt);
+  if (mixer && animPlaying){ mixer.update(dt); updateAnimProgress(); }
   controls.update();
   stepAnim(performance.now());
   stepModelRotation(dt);
