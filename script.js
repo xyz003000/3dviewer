@@ -94,8 +94,11 @@ let shadeMode = 'shaded';
 let gridOn = true, axesOn = true, outlineOn = false;
 /* 剖面（剖切）状态：默认关闭 */
 let clipOn = false, clipAxis = 'x', clipFlip = false, clipPos = 50;
+let clipCoord = 0;   /* 剖切面在 clipAxis 上的世界坐标，示意平面与裁剪平面共用 */
 const clipPlane = new THREE.Plane(new THREE.Vector3(1, 0, 0), 0);
 const clipPlanes = [clipPlane]; /* 材质引用的固定数组，拖动滑块时自动生效 */
+let bboxOn = false;  /* 包围盒默认关闭 */
+let bboxTargets = []; /* 当前模型中参与包围盒计算的对象（不含线框/轮廓覆盖层） */
 
 let rotAxis = null, rotSpeed = 30;   // deg/s
 let modelBrightness = 1;             // 模型本身亮度（1 = 原始）
@@ -271,21 +274,115 @@ function buildAxes(R, origin){
 }
 
 
+/* ================= 包围盒 / 剖切面示意 ================= */
+/* 两者都挂在 helpers 下、不在 model 子树里，因此不会被算进模型包围盒；
+ * 材质也不设 clippingPlanes，剖切时仍显示模型的完整范围。
+ * depthTest 关闭：作为示意辅助线，隔着模型也能看清位置。 */
+const bboxHelper = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+  new THREE.LineBasicMaterial({ color: 0x7aa8ff, transparent: true, opacity: .85, depthTest: false })
+);
+bboxHelper.visible = false;
+bboxHelper.renderOrder = 19;
+bboxHelper.raycast = () => {};
+helpers.add(bboxHelper);
+
+const clipHelper = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 1),
+  new THREE.MeshBasicMaterial({
+    color: 0xdbe7ff, transparent: true, opacity: .14,
+    side: THREE.DoubleSide, depthWrite: false, depthTest: false
+  })
+);
+clipHelper.visible = false;
+clipHelper.renderOrder = 20;
+clipHelper.raycast = () => {};
+{ /* 示意平面的边框：单位方框，随平面一起缩放/旋转 */
+  const pts = [[-.5, -.5], [.5, -.5], [.5, .5], [-.5, .5]]
+    .map(([x, y]) => new THREE.Vector3(x, y, 0));
+  const border = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color: 0xa9c6ff, transparent: true, opacity: .6, depthTest: false })
+  );
+  border.renderOrder = 21;
+  border.raycast = () => {};
+  clipHelper.add(border);
+}
+helpers.add(clipHelper);
+
+const _curBox = new THREE.Box3(), _tmpBox = new THREE.Box3();
+const _boxSize = new THREE.Vector3(), _boxCenter = new THREE.Vector3();
+/* 按模型当前姿态的轴对齐包围盒更新两个示意对象（模型旋转/动画时跟随）。
+ * 只用各几何体缓存的 boundingBox 做矩阵变换，不逐顶点扫描，大模型也便宜。 */
+function updateHelpers(){
+  const showBox = bboxOn && !!model;
+  const showClip = clipOn && !!model;
+  bboxHelper.visible = showBox;
+  clipHelper.visible = showClip;
+  if (!showBox && !showClip) return;
+  model.updateMatrixWorld();
+  _curBox.makeEmpty();
+  for (const o of bboxTargets){
+    const geo = o.geometry;
+    if (!geo) continue;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    if (geo.boundingBox.isEmpty()) continue;
+    _tmpBox.copy(geo.boundingBox).applyMatrix4(o.matrixWorld);
+    _curBox.union(_tmpBox);
+  }
+  if (_curBox.isEmpty()){ bboxHelper.visible = false; clipHelper.visible = false; return; }
+  _curBox.getSize(_boxSize);
+  _curBox.getCenter(_boxCenter);
+  const eps = Math.max(modelRadius * 1e-4, 1e-9);
+  if (showBox){
+    bboxHelper.position.copy(_boxCenter);
+    bboxHelper.scale.set(
+      Math.max(_boxSize.x, eps), Math.max(_boxSize.y, eps), Math.max(_boxSize.z, eps));
+  }
+  if (showClip){
+    /* 矩形范围 = 当前包围盒在另外两轴上的尺寸，位置与裁剪平面重合 */
+    clipHelper.position.copy(_boxCenter);
+    clipHelper.position[clipAxis] = clipCoord;
+    clipHelper.rotation.set(0, 0, 0);
+    if (clipAxis === 'x'){ clipHelper.rotation.y = Math.PI / 2; clipHelper.scale.set(_boxSize.z, _boxSize.y, 1); }
+    else if (clipAxis === 'y'){ clipHelper.rotation.x = -Math.PI / 2; clipHelper.scale.set(_boxSize.x, _boxSize.z, 1); }
+    else clipHelper.scale.set(_boxSize.x, _boxSize.y, 1);
+    /* 某一维为 0（平面模型）时给最小边长，避免示意面缩成一条线看不见 */
+    const minSide = Math.max(modelRadius * .005, eps);
+    clipHelper.scale.x = Math.max(clipHelper.scale.x, minSide);
+    clipHelper.scale.y = Math.max(clipHelper.scale.y, minSide);
+  }
+}
+function setBBoxOn(v){
+  bboxOn = !!v;
+  $('btn-bbox').classList.toggle('active', bboxOn);
+  updateHelpers();
+}
+
 /* ================= 模型载入 / 替换 ================= */
 function clearModel(){
   if (mixer){ mixer.stopAllAction(); mixer = null; }
   if (!model) return;
   scene.remove(model);
+  /* 覆盖层与本体共用同一 geometry，先去重再释放；
+   * 线框/法线模式下 origMaterial 不在 o.material 上，也要一并释放，否则贴图泄漏 */
+  const geos = new Set(), mats = new Set();
   model.traverse(o => {
-    if (o.geometry) o.geometry.dispose();
-    const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
-    for (const m of mats){
-      if (!m || (m.userData && m.userData.isShared)) continue;
-      for (const v of Object.values(m)) if (v && v.isTexture) v.dispose();
-      m.dispose();
+    if (o.geometry) geos.add(o.geometry);
+    for (const m of [o.material, o.userData && o.userData.origMaterial]){
+      if (Array.isArray(m)) m.forEach(x => mats.add(x));
+      else if (m) mats.add(m);
     }
   });
+  geos.forEach(g => g.dispose());
+  for (const m of mats){
+    if (!m || (m.userData && m.userData.isShared)) continue;
+    for (const v of Object.values(m)) if (v && v.isTexture) v.dispose();
+    m.dispose();
+  }
   model = null;
+  bboxTargets = [];
+  updateHelpers();
 }
 
 function setModel(object, name){
@@ -335,7 +432,6 @@ function setModel(object, name){
   modelRadius = Math.max(size.length() / 2, 1e-6);
   modelBox.getCenter(modelCenter);
 
-  /* 轮廓线：沿法线外扩的反面外壳 */
   /* 轮廓线：EdgesGeometry 特征边线框（相邻面夹角小于阈值的光滑边不显示） */
   const EDGE_THRESHOLD = 30;   // 单位：度。1 ≈ 几乎所有边都显示；45 ≈ 只保留明显折角
   model.traverse(o => {
@@ -352,6 +448,12 @@ function setModel(object, name){
     }
   });
 
+  /* 包围盒计算对象：模型本体（排除线框覆盖层与轮廓线，它们与本体同范围） */
+  bboxTargets = [];
+  model.traverse(o => {
+    if (o.geometry && !(o.userData && o.userData.isOverlay)) bboxTargets.push(o);
+  });
+
   buildGrid(modelRadius, modelCenter, modelBox.min.y);
   buildAxes(modelRadius, new THREE.Vector3(modelCenter.x, modelBox.min.y, modelCenter.z));
   applyControlLimits(controls);
@@ -365,8 +467,8 @@ function setModel(object, name){
   applyShading(shadeMode);
   applyDoubleSide(object);   /* 按当前按钮状态投影到新模型（作用于 base 材质 origMaterial） */
   applyModelBrightness(modelBrightness);   /* 模型切换后沿用当前亮度滑块值 */
-  syncClipPlane();
-applyClipping();
+  syncClipPlane();   /* 含示意平面/包围盒的更新 */
+  applyClipping();
 
   currentName = name;
   $('chip-file').textContent = name;
@@ -396,13 +498,47 @@ function applyModelBrightness(mult){
   });
 }
 
+/* ===== 双面渲染：接入 setModel 链路 ===== */
+
+/* 针对 GLB 内可能混入的 0 厚度平面：
+ * - 开关开启：正反两面均渲染（DoubleSide），薄片从背面也可见；
+ * - 开关关闭：回到该材质在 GLB 里的原始 side。
+ * 只作用在 base 材质(origMaterial)上，不受线框/法线模式的共享材质干扰；
+ * 每次加载都是全新材质实例，__origSide 首次记录即 GLB 真实原始值，无需清理。 */
+function applyDoubleSide(root){
+  if (!root) return;
+  const on = $('chk-double-side').checked;   // 状态源就是按钮本身，无中间变量
+
+  root.traverse(o => {
+    if (!o.isMesh || (o.userData && o.userData.isOverlay)) return;
+
+    const base = o.userData.origMaterial;
+    const mats = Array.isArray(base) ? base : (base ? [base] : []);
+    for (const m of mats){
+      if (!m || (m.userData && m.userData.isShared)) continue;
+
+      // 全新材质首次进入时记录 GLB 的真实原始 side（之后不再被覆盖）
+      if (m.userData.__origSide === undefined){
+        m.userData.__origSide = (m.side != null) ? m.side : THREE.FrontSide;
+      }
+
+      const next = on ? THREE.DoubleSide : m.userData.__origSide;
+      if (m.side !== next){
+        m.side = next;
+        m.needsUpdate = true;
+      }
+    }
+  });
+}
+
 /* ================= 剖面（剖切） ================= */
 /* 根据轴/反向/滑块百分比，把裁剪平面摆到模型包围盒的对应位置（世界坐标） */
 function syncClipPlane(){
-  if (!model) return;
+  if (!model){ updateHelpers(); return; }
   const min = modelBox.min[clipAxis];
   const size = (modelBox.max[clipAxis] - min) || 1;
   const pos = min + (clipPos / 100) * size;
+  clipCoord = pos;
   clipPlane.normal.set(
     clipAxis === 'x' ? 1 : 0,
     clipAxis === 'y' ? 1 : 0,
@@ -410,6 +546,7 @@ function syncClipPlane(){
   );
   if (clipFlip) clipPlane.normal.negate();
   clipPlane.constant = clipFlip ? pos : -pos;
+  updateHelpers();   /* 示意平面跟到同一位置 */
 }
 /* 把裁剪平面应用到 / 从所有相关材质上移除 */
 function applyClipping(){
@@ -425,6 +562,10 @@ function applyClipping(){
   model.traverse(o => {
     const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
     mats.forEach(setOn);
+    /* 当前未显示的原始材质也要同步，否则在线框/法线模式下开关剖切、
+       再切回实体时，实体材质没有裁剪面、剖切会失效 */
+    const orig = o.userData && o.userData.origMaterial;
+    if (orig && orig !== o.material) (Array.isArray(orig) ? orig : [orig]).forEach(setOn);
   });
   /* 线框覆盖层、轮廓线、法线/线框模式用的共享材质也要跟随剖切，
      否则实体被剖了、线框和轮廓线还是完整的一圈 */
@@ -638,7 +779,6 @@ $('gizmo').addEventListener('pointermove', e => {
 });
 
 /* ================= 模型加载（本地文件与 URL 共用） ================= */
-/* ================= 模型加载（本地文件与 URL 共用） ================= */
 // 从 importmap 解析出 three/addons/ 对应的实际 URL，
 // 再拼上 Draco 解码器在 npm 包内的固定相对路径，
 // 之后升级 three 版本只需改 index.html 的 importmap，这里自动跟随。
@@ -820,11 +960,11 @@ async function loadUrlSample(item){
     setModel(obj, item.name);
     $('hint').classList.add('hide');
     toast('已载入 ' + item.name, 'success');
-    return true;                    /* ← 新增：成功 */
+    return true;
   } catch (err){
     console.error(err);
     toast('加载失败（请检查路径 ' + item.url + '）：' + (err && err.message ? err.message : '未知错误'), 'error');
-    return false;                   /* ← 新增：失败 */
+    return false;
   } finally {
     hideLoading();
   }
@@ -879,6 +1019,7 @@ document.querySelectorAll('#shade-seg button').forEach(b => b.onclick = () => {
 document.querySelectorAll('#cam-seg button').forEach(b => b.onclick = () => setCameraMode(b.dataset.cam));
 
 $('btn-outline').onclick = () => setOutline(!outlineOn);
+$('btn-bbox').onclick = () => setBBoxOn(!bboxOn);
 $('btn-axes').onclick = () => setAxesOn(!axesOn);
 $('btn-grid').onclick = () => setGridOn(!gridOn);
 
@@ -921,9 +1062,33 @@ $('btn-clip-flip').onclick = () => {
 $('rng-clip').oninput = e => {
   clipPos = parseInt(e.target.value, 10);
   $('clip-val').textContent = clipPos + '%';
-  if (clipOn && model) syncClipPlane(); /* 只改平面数值，无需重编译材质，拖动流畅 */
+  syncClipPlane(); /* 只改平面数值，无需重编译材质，拖动流畅 */
 };
 
+/* 双面渲染开关拨动 → 立即作用于当前模型的 base 材质 */
+$('chk-double-side').addEventListener('change', () => {
+  if (model) applyDoubleSide(model);
+});
+
+/* 默认状态硬归位（剖切关、包围盒关、双面关），不依赖浏览器表单恢复的结果；
+ * 必须在下方启动载入之前执行，内置示例是同步载入的 */
+$('chk-clip').checked = false;
+$('chk-double-side').checked = false;
+
+/* 剖切与包围盒回到默认状态（F5 表单恢复后调用，含轴/反向/滑杆一并复位） */
+function resetClipAndBBox(){
+  clipOn = false; clipAxis = 'x'; clipFlip = false; clipPos = 50;
+  $('chk-clip').checked = false;
+  $('clip-ctrl').classList.add('hide');
+  document.querySelectorAll('#clip-axis-seg button').forEach(x =>
+    x.classList.toggle('active', x.dataset.ax === 'x'));
+  $('btn-clip-flip').classList.remove('active');
+  $('rng-clip').value = 50;
+  $('clip-val').textContent = '50%';
+  setBBoxOn(false);
+  syncClipPlane();
+  applyClipping();
+}
 
 $('chk-free-rot').onchange = e => setFreeRotate(e.target.checked);
 
@@ -1001,6 +1166,7 @@ addEventListener('keydown', e => {
   else if (k === 'g' || k === 'G') setGridOn(!gridOn);
   else if (k === 'x' || k === 'X') setAxesOn(!axesOn);
   else if (k === 'o' || k === 'O') setOutline(!outlineOn);
+  else if (k === 'b' || k === 'B') setBBoxOn(!bboxOn);
   else if (k === 'c' || k === 'C') setCameraMode(camMode === 'ortho' ? 'persp' : 'ortho');
   else if (k === 'Escape') sampleDD.classList.remove('open');
   else if (KEY_VIEWS[k]) snapView(KEY_VIEWS[k]);
@@ -1035,6 +1201,7 @@ function loop(){
   controls.update();
   stepAnim(performance.now());
   stepModelRotation(dt);
+  if (bboxOn || clipOn) updateHelpers();   /* 包围盒/剖切面跟随模型旋转与动画 */
 
   renderer.clear();
   renderer.setViewport(0, 0, W, H);
@@ -1055,18 +1222,16 @@ function loop(){
 
 resize();
 syncTopbarH();
-/* applyBrightness(.8); */
-applyBrightness(parseInt($('rng-bri').value, 10) / 100);          /* ← 把启动行改为直接读取滑块的 value，这样 HTML 中的 value="80" 就自动成为唯一数据源 */
-setOutline(true);          /* ← 新增这一行：轮廓线默认开启 */
+applyBrightness(parseInt($('rng-bri').value, 10) / 100);   /* 背景亮度以 HTML 滑块的 value 为唯一数据源 */
+setOutline(true);          /* 轮廓线默认开启 */
 buildSampleMenu();
 /* 不再同步 loadBuiltinSample()，统一交给下方 initLoad 决定初始模型，避免内置示例被连开两遍 */
 if (innerWidth < 760) document.body.classList.add('panel-off');
 loop();
 
 
-/* 初始载入：优先 index.html 的 window.INITIAL_MODEL，
- * 未配置或载入失败（路径错误/文件缺失）时自动回退内置三叶结，页面不会空白。 */
-/* 初始载入：优先级 URL ?model= → index.html window.INITIAL_MODEL → 内置三叶结 */
+/* 初始载入：优先级 URL ?model= → index.html window.INITIAL_MODEL → 内置三叶结；
+ * 未配置或载入失败（路径错误/文件缺失）时自动回退内置示例，页面不会空白。 */
 (async function initLoad(){
 
   /* ===== 新增：支持 ?model= 参数打开 .glb 等模型 ===== */
@@ -1103,54 +1268,10 @@ loop();
 })();
 
 
-/* ===== 双面渲染：接入 setModel 链路 ===== */
-
-/* 针对 GLB 内可能混入的 0 厚度平面：
- * - 开关开启：正反两面均渲染（DoubleSide），薄片从背面也可见；
- * - 开关关闭：回到该材质在 GLB 里的原始 side。
- * 只作用在 base 材质(origMaterial)上，不受线框/法线模式的共享材质干扰；
- * 每次加载都是全新材质实例，__origSide 首次记录即 GLB 真实原始值，无需清理。 */
-function applyDoubleSide(root){
-  if (!root) return;
-  const on = $('chk-double-side').checked;   // 状态源就是按钮本身，无中间变量
-
-  root.traverse(o => {
-    if (!o.isMesh || (o.userData && o.userData.isOverlay)) return;
-
-    const base = o.userData.origMaterial;
-    const mats = Array.isArray(base) ? base : (base ? [base] : []);
-    for (const m of mats){
-      if (!m || (m.userData && m.userData.isShared)) continue;
-
-      // 全新材质首次进入时记录 GLB 的真实原始 side（之后不再被覆盖）
-      if (m.userData.__origSide === undefined){
-        m.userData.__origSide = (m.side != null) ? m.side : THREE.FrontSide;
-      }
-
-      const next = on ? THREE.DoubleSide : m.userData.__origSide;
-      if (m.side !== next){
-        m.side = next;
-        m.needsUpdate = true;
-      }
-    }
-  });
-}
-
-/* 开关拨动 → 立即作用于当前模型的 base 材质 */
-$('chk-double-side').addEventListener('change', () => {
-  if (model) applyDoubleSide(model);
-});
-
-/* 页面初始化时硬归位（写死 false，不依赖任何变量） */
-$('chk-double-side').checked = false;
-
 /* 防 F5 表单状态恢复造成的不一致（bfcache 前进/返回时状态本就一致，跳过） */
 addEventListener('pageshow', e => {
   if (e.persisted) return;
-  clipOn = false;
-  $('chk-clip').checked = false;
-  $('clip-ctrl').classList.add('hide');
-  clipPos = 50;
-  $('rng-clip').value = 50;
-  $('clip-val').textContent = '50%';
+  $('chk-double-side').checked = false;
+  if (model) applyDoubleSide(model);
+  resetClipAndBBox();
 });
