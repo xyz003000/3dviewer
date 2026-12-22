@@ -45,6 +45,9 @@
   <button id="btn-grid" class="btn iconbtn tog active" title="地面网格（G）">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="1.5"/><path d="M3.5 9.2h17M3.5 14.8h17M9.2 3.5v17M14.8 3.5v17"/></svg>
   </button>
+  <button id="btn-bbox" class="btn iconbtn tog" title="包围盒（B）">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="1.5" stroke-dasharray="3.2 2.6"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/></svg>
+  </button>
   <div class="sep"></div>
   <div class="seg" id="shade-seg" title="查看模式">
     <button data-shade="shaded" class="active">实体</button>
@@ -118,33 +121,33 @@
     <label class="row"><span>模型亮度 <b id="mdl-bri-val">1.00×</b></span><input id="rng-mdl-bri" type="range" min="0" max="200" step="1" value="100"/></label>
     <label class="row hide" id="row-anim" style="margin-top:9px"><span>播放动画</span><span class="switch"><input id="chk-anim" type="checkbox" checked/><i></i></span></label>
   </div>
-<div class="sec">
-  <div class="sec-title">剖面</div>
-  <div class="row">
-    <span>模型剖切</span>
-    <label class="switch"><input type="checkbox" id="chk-clip" autocomplete="off"><i></i></label>
-  </div>
-  <div id="clip-ctrl" class="hide">
-    <div class="row">
-      <div class="seg" id="clip-axis-seg">
-        <button data-ax="x" class="active">X</button>
-        <button data-ax="y">Y</button>
-        <button data-ax="z">Z</button>
+  <div class="sec">
+    <div class="sec-title">剖面</div>
+    <label class="row">
+      <span>模型剖切</span>
+      <span class="switch"><input type="checkbox" id="chk-clip" autocomplete="off"/><i></i></span>
+    </label>
+    <div id="clip-ctrl" class="hide">
+      <div class="row">
+        <div class="seg" id="clip-axis-seg">
+          <button data-ax="x" class="active">X</button>
+          <button data-ax="y">Y</button>
+          <button data-ax="z">Z</button>
+        </div>
+        <button class="btn tog" id="btn-clip-flip" title="保留剖切面的另一侧">反向</button>
       </div>
-      <button class="btn tog" id="btn-clip-flip">反向</button>
-    </div>
-    <div class="row">
-      <span>位置</span>
-      <input type="range" id="rng-clip" min="0" max="100" step="1" value="50">
-      <b id="clip-val">50%</b>
+      <label class="row">
+        <span>位置</span>
+        <input type="range" id="rng-clip" min="0" max="100" step="1" value="50" autocomplete="off"/>
+        <b id="clip-val">50%</b>
+      </label>
     </div>
   </div>
-</div>
   <div class="sec">
     <div class="sec-title">快捷键</div>
     <div class="keys">
       F 适配 · R 复位视角 · C 相机 · O 轮廓线<br/>
-      G 网格 · X 坐标轴 · 空格 Y轴旋转<br/>
+      G 网格 · X 坐标轴 · B 包围盒 · 空格 Y轴旋转<br/>
       1-7 视角 · 双击 聚焦点位
     </div>
   </div>
@@ -157,7 +160,7 @@
     <span id="chip-file">—</span>
     <span id="chip-stats"></span>
   </div>
-  <div class="sc" id="chip-keys">F 适配 · R 复位 · O 轮廓 · G 网格 · 空格 旋转 · 双击聚焦</div>
+  <div class="sc" id="chip-keys">F 适配 · R 复位 · O 轮廓 · G 网格 · B 包围盒 · 空格 旋转 · 双击聚焦</div>
 </footer>
 
 <div id="hint"><b>拖放模型文件</b>到窗口任意位置，或点击「打开模型」 — 支持 GLB / GLTF / OBJ / FBX / STL / PLY（GLTF 请连同 .bin 与贴图一并选择）</div>
