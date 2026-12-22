@@ -86,6 +86,14 @@ body.panel-off #panel{opacity:0;transform:translateX(16px);pointer-events:none}
 .viewgrid .span2{grid-column:span 2}
 .keys{font-size:12px;color:var(--sub);line-height:2}
 
+/* 动画选择 / 进度 */
+#sel-anim{flex:1;min-width:0;background:rgba(255,255,255,.05);border:1px solid var(--line);
+  border-radius:8px;color:var(--txt);font:inherit;font-size:12.5px;padding:5px 8px;cursor:pointer}
+#sel-anim option{background:#161c26;color:var(--txt)}
+#sel-anim:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#rng-anim{max-width:none}
+#anim-time{font-size:11px;white-space:nowrap}
+
 /* ===== 状态栏 / 提示 ===== */
 #status{position:fixed;left:12px;right:12px;bottom:10px;z-index:18;display:flex;flex-wrap:wrap;
   justify-content:space-between;gap:8px;pointer-events:none;user-select:none}
