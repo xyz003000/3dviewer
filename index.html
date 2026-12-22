@@ -120,6 +120,10 @@
     <label class="row"><span>背景亮度 <b id="bri-val">60%</b></span><input id="rng-bri" type="range" min="0" max="100" step="1" value="60"/></label>
     <label class="row"><span>模型亮度 <b id="mdl-bri-val">1.00×</b></span><input id="rng-mdl-bri" type="range" min="0" max="200" step="1" value="100"/></label>
     <label class="row hide" id="row-anim" style="margin-top:9px"><span>播放动画</span><span class="switch"><input id="chk-anim" type="checkbox" checked/><i></i></span></label>
+    <div id="anim-ctrl" class="hide">
+      <label class="row"><span>动画</span><select id="sel-anim" title="选择要播放的动画"></select></label>
+      <label class="row"><span>进度</span><input id="rng-anim" type="range" min="0" max="1000" step="1" value="0" title="拖动定位动画进度"/><b id="anim-time">0.0/0.0s</b></label>
+    </div>
   </div>
   <div class="sec">
     <div class="sec-title">剖面</div>
